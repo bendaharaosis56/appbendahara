@@ -18,7 +18,7 @@ from googleapiclient.http import MediaIoBaseUpload
 # KONFIGURASI HALAMAN & GAYA VISUAL
 # ==========================================
 st.set_page_config(
-    page_title="Kas OSIS - Transparansi & Keuangan",
+    page_title="Kas OSIS 56 - Ghaisani - Transparansi & Keuangan",
     page_icon="💰",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -708,7 +708,7 @@ def render_detail_dan_foto(no_trx: str, df_master: pd.DataFrame, df_detail: pd.D
 # MENU 1: VIEW TRANSAKSI (TANPA PASSWORD)
 # ==========================================
 def halaman_view(df_master, df_detail, saldo_awal_dasar):
-    st.title("📊 View Transaksi Kas OSIS")
+    st.title("📊 View Transaksi Kas OSIS SMP N 56 - Ghaisani")
     st.caption("Akses transparansi kas terbuka tanpa password. Pilih transaksi untuk melihat detail & foto bukti.")
 
     filter_mode, filter_val = render_filter_controls(df_master, "view")
