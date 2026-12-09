@@ -508,32 +508,51 @@ def build_pdf_bytes(
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
+    usable_w = max(40.0, pdf.w - pdf.l_margin - pdf.r_margin)
 
-    pdf.set_font("Helvetica", "B", 15)
-    pdf.cell(0, 8, safe_pdf_text("LAPORAN KAS OSIS (REKAPAN & DETAIL)"), ln=True)
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(0, 6, safe_pdf_text(f"Periode Filter: {periode_label} | Dicetak: {datetime.now().strftime('%d/%m/%Y %H:%M')}"), ln=True)
-    pdf.ln(3)
+    def write_line(text: str, h: float = 5.0, fill: bool = False):
+        pdf.set_x(pdf.l_margin)
+        clean = safe_pdf_text(text)
+        # Cegah kata tanpa spasi yang sangat panjang memicu error lebar sel di fpdf2
+        parts = []
+        for token in clean.split(" "):
+            while len(token) > 65:
+                parts.append(token[:65])
+                token = token[65:]
+            parts.append(token)
+        pdf.multi_cell(usable_w, h, " ".join(parts), fill=fill)
+
+    pdf.set_font("Helvetica", "B", 14)
+    write_line("LAPORAN KAS OSIS (REKAPAN & DETAIL)", h=7.5)
+    pdf.set_font("Helvetica", "", 9.5)
+    write_line(
+        f"Periode Filter: {periode_label} | Dicetak: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+        h=5.5,
+    )
+    pdf.ln(2)
 
     # Ringkasan Saldo
     pdf.set_fill_color(241, 245, 249)
     pdf.set_font("Helvetica", "B", 10)
-    pdf.cell(0, 7, safe_pdf_text("RINGKASAN SALDO"), ln=True, fill=True)
-    pdf.set_font("Helvetica", "", 10)
-    pdf.cell(95, 6, safe_pdf_text(f"Kas Awal Periode : {format_rp(kas_awal)}"))
-    pdf.cell(95, 6, safe_pdf_text(f"Total Uang Masuk : {format_rp(total_masuk)}"), ln=True)
-    pdf.cell(95, 6, safe_pdf_text(f"Total Uang Keluar: {format_rp(total_keluar)}"))
-    pdf.cell(95, 6, safe_pdf_text(f"Saldo Akhir      : {format_rp(saldo_akhir)}"), ln=True)
-    pdf.ln(4)
+    write_line("RINGKASAN SALDO", h=6.5, fill=True)
+    pdf.set_font("Helvetica", "", 9.5)
+    half_w = usable_w / 2.0
+    pdf.set_x(pdf.l_margin)
+    pdf.cell(half_w, 6, safe_pdf_text(f"Kas Awal Periode : {format_rp(kas_awal)}"))
+    pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Masuk : {format_rp(total_masuk)}"), ln=True)
+    pdf.set_x(pdf.l_margin)
+    pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Keluar: {format_rp(total_keluar)}"))
+    pdf.cell(half_w, 6, safe_pdf_text(f"Saldo Akhir      : {format_rp(saldo_akhir)}"), ln=True)
+    pdf.ln(3)
 
     # Rekapan & Detail per Transaksi
     pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 7, safe_pdf_text("DAFTAR TRANSAKSI & RINCIAN DETAIL"), ln=True)
+    write_line("DAFTAR TRANSAKSI & RINCIAN DETAIL", h=6.5)
     pdf.ln(1)
 
     if df_filtered.empty:
-        pdf.set_font("Helvetica", "I", 10)
-        pdf.cell(0, 7, safe_pdf_text("Tidak ada transaksi pada periode ini."), ln=True)
+        pdf.set_font("Helvetica", "I", 9.5)
+        write_line("Tidak ada transaksi pada periode ini.", h=6.0)
     else:
         for _, row in df_filtered.iterrows():
             no_trx = str(row["No_Transaksi"])
@@ -549,32 +568,30 @@ def build_pdf_bytes(
             header_line = f"[{no_trx}] {tgl_str} | {jenis} | {nom}"
             if ref_trx:
                 header_line += f" | Ref: {ref_trx}"
-            pdf.multi_cell(0, 5.5, safe_pdf_text(header_line), fill=True)
+            write_line(header_line, h=5.5, fill=True)
 
             pdf.set_font("Helvetica", "", 9)
-            pdf.multi_cell(0, 5, safe_pdf_text(f"   Keterangan: {ket}"))
+            write_line(f"   Keterangan: {ket}", h=5.0)
             if link_utama:
-                pdf.multi_cell(0, 5, safe_pdf_text(f"   Foto Rekapan: {link_utama}"))
+                write_line(f"   Foto Rekapan: {link_utama}", h=5.0)
 
-            # Detail item untuk transaksi ini
             sub_dtl = df_detail[df_detail["No_Transaksi"] == no_trx]
             if not sub_dtl.empty:
                 pdf.set_font("Helvetica", "B", 8.5)
-                pdf.cell(0, 5, safe_pdf_text("   Rincian Detail:"), ln=True)
+                write_line("   Rincian Detail:", h=5.0)
                 pdf.set_font("Helvetica", "", 8.5)
                 for _, drow in sub_dtl.iterrows():
                     d_line = f"     - {drow['Nama_Item']}: {format_rp(drow['Nominal_Item'])}"
                     if str(drow.get("Link_Foto_Item", "")).strip():
                         d_line += f" (Foto: {drow['Link_Foto_Item']})"
-                    pdf.multi_cell(0, 4.5, safe_pdf_text(d_line))
+                    write_line(d_line, h=4.5)
             pdf.ln(2)
 
     out = pdf.output()
     if isinstance(out, (bytes, bytearray)):
         return bytes(out)
     return str(out).encode("latin-1")
-
-
+    
 # ==========================================
 # KOMPONEN TAMPILAN BERSAMA
 # ==========================================
