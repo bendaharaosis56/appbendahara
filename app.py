@@ -18,7 +18,7 @@ from googleapiclient.http import MediaIoBaseUpload
 # KONFIGURASI HALAMAN & GAYA VISUAL
 # ==========================================
 st.set_page_config(
-    page_title="Kas OSIS 56 - Ghaisani - Transparansi & Keuangan",
+    page_title="Laporan Keuangan OSIS SMP N 56 Bandung",
     page_icon="💰",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -110,6 +110,20 @@ def parse_nominal(nilai) -> float:
 # ==========================================
 # KONEKSI GOOGLE SHEETS & GOOGLE DRIVE
 # ==========================================
+DEFAULT_KEGIATAN_ID = "KGT-0001"
+DEFAULT_KEGIATAN_NAMA = "Kas OSIS 2026"
+MASTER_COLS = [
+    "No_Transaksi",
+    "Tanggal",
+    "Jenis",
+    "Keterangan_Utama",
+    "Nominal_Total",
+    "Ref_Transaksi",
+    "Link_Foto_Utama",
+    "ID_Kegiatan",
+]
+KEGIATAN_COLS = ["ID_Kegiatan", "Nama_Kegiatan", "Tanggal", "Saldo_Awal", "Keterangan"]
+
 SCOPES = [
     "https://www.googleapis.com/auth/spreadsheets",
     "https://www.googleapis.com/auth/drive",
@@ -138,6 +152,12 @@ def ensure_headers(ws, headers: list):
     existing = ws.row_values(1)
     if not existing:
         ws.append_row(headers)
+        return
+    # Migrasi: tambahkan kolom baru (misal ID_Kegiatan) di ujung baris header bila belum ada
+    for h in headers:
+        if h not in existing:
+            existing.append(h)
+            ws.update_cell(1, len(existing), h)
 
 
 @st.cache_data(ttl=15)
@@ -145,52 +165,20 @@ def load_all_data():
     sh = get_spreadsheet()
 
     ws_master = sh.worksheet("Master_Transaksi")
-    ensure_headers(
-        ws_master,
-        [
-            "No_Transaksi",
-            "Tanggal",
-            "Jenis",
-            "Keterangan_Utama",
-            "Nominal_Total",
-            "Ref_Transaksi",
-            "Link_Foto_Utama",
-        ],
-    )
-    master_records = ws_master.get_all_records()
-    df_master = pd.DataFrame(master_records)
-    if df_master.empty:
-        df_master = pd.DataFrame(
-            columns=[
-                "No_Transaksi",
-                "Tanggal",
-                "Jenis",
-                "Keterangan_Utama",
-                "Nominal_Total",
-                "Ref_Transaksi",
-                "Link_Foto_Utama",
-            ]
-        )
-    else:
-        for col in [
-            "No_Transaksi",
-            "Tanggal",
-            "Jenis",
-            "Keterangan_Utama",
-            "Nominal_Total",
-            "Ref_Transaksi",
-            "Link_Foto_Utama",
-        ]:
-            if col not in df_master.columns:
-                df_master[col] = ""
-        df_master["No_Transaksi"] = df_master["No_Transaksi"].astype(str).str.strip()
-        df_master["Jenis"] = df_master["Jenis"].astype(str).str.upper().str.strip()
-        df_master["Keterangan_Utama"] = df_master["Keterangan_Utama"].astype(str)
-        df_master["Ref_Transaksi"] = df_master["Ref_Transaksi"].astype(str).str.strip()
-        df_master["Link_Foto_Utama"] = df_master["Link_Foto_Utama"].astype(str).str.strip()
-        df_master["Nominal_Total"] = df_master["Nominal_Total"].apply(parse_nominal)
-        df_master["Tgl_Parsed"] = pd.to_datetime(df_master["Tanggal"], errors="coerce").dt.date
-        df_master = df_master[df_master["No_Transaksi"] != ""].copy()
+    ensure_headers(ws_master, MASTER_COLS)
+    df_master = pd.DataFrame(ws_master.get_all_records())
+    for col in MASTER_COLS:
+        if col not in df_master.columns:
+            df_master[col] = ""
+    df_master["No_Transaksi"] = df_master["No_Transaksi"].astype(str).str.strip()
+    df_master["Jenis"] = df_master["Jenis"].astype(str).str.upper().str.strip()
+    df_master["Keterangan_Utama"] = df_master["Keterangan_Utama"].astype(str)
+    df_master["Ref_Transaksi"] = df_master["Ref_Transaksi"].astype(str).str.strip()
+    df_master["Link_Foto_Utama"] = df_master["Link_Foto_Utama"].astype(str).str.strip()
+    df_master["ID_Kegiatan"] = df_master["ID_Kegiatan"].astype(str).str.strip()
+    df_master["Nominal_Total"] = df_master["Nominal_Total"].apply(parse_nominal).astype(float)
+    df_master["Tgl_Parsed"] = pd.to_datetime(df_master["Tanggal"], errors="coerce").dt.date
+    df_master = df_master[df_master["No_Transaksi"] != ""].copy()
 
     ws_detail = sh.worksheet("Detail_Transaksi")
     ensure_headers(
@@ -226,7 +214,41 @@ def load_all_data():
             elif k == "password_bendahara" and v:
                 password_bendahara = v
 
-    return df_master, df_detail, saldo_awal, str(password_bendahara)
+    # --- Sheet Kegiatan (dibuat otomatis bila belum ada) ---
+    try:
+        ws_keg = sh.worksheet("Kegiatan")
+    except gspread.exceptions.WorksheetNotFound:
+        ws_keg = sh.add_worksheet(title="Kegiatan", rows=200, cols=len(KEGIATAN_COLS))
+    ensure_headers(ws_keg, KEGIATAN_COLS)
+    keg_records = ws_keg.get_all_records()
+    if not keg_records:
+        # Kegiatan pertama = Kas OSIS 2026, saldo awal diambil dari Config (data lama aman)
+        ws_keg.append_row(
+            [
+                DEFAULT_KEGIATAN_ID,
+                DEFAULT_KEGIATAN_NAMA,
+                "2026-01-01",
+                float(saldo_awal),
+                "Kas utama OSIS selama 1 tahun kepengurusan",
+            ]
+        )
+        keg_records = ws_keg.get_all_records()
+    df_kegiatan = pd.DataFrame(keg_records)
+    for col in KEGIATAN_COLS:
+        if col not in df_kegiatan.columns:
+            df_kegiatan[col] = ""
+    df_kegiatan["ID_Kegiatan"] = df_kegiatan["ID_Kegiatan"].astype(str).str.strip()
+    df_kegiatan["Nama_Kegiatan"] = df_kegiatan["Nama_Kegiatan"].astype(str).str.strip()
+    df_kegiatan["Keterangan"] = df_kegiatan["Keterangan"].astype(str)
+    df_kegiatan["Saldo_Awal"] = df_kegiatan["Saldo_Awal"].apply(parse_nominal).astype(float)
+    df_kegiatan["Tgl_Parsed"] = pd.to_datetime(df_kegiatan["Tanggal"], errors="coerce").dt.date
+    df_kegiatan = df_kegiatan[df_kegiatan["ID_Kegiatan"] != ""].reset_index(drop=True)
+
+    # Transaksi lama (tanpa ID_Kegiatan) otomatis masuk ke Kas OSIS 2026
+    valid_ids = set(df_kegiatan["ID_Kegiatan"])
+    df_master.loc[~df_master["ID_Kegiatan"].isin(valid_ids), "ID_Kegiatan"] = DEFAULT_KEGIATAN_ID
+
+    return df_master, df_detail, df_kegiatan, str(password_bendahara)
 
 
 def upload_foto_to_drive(uploaded_file, filename_base: str) -> str:
@@ -316,7 +338,7 @@ def generate_next_detail_id(df_detail: pd.DataFrame) -> str:
 # FUNGSI OPERASI DATABASE (CRUD)
 # ==========================================
 def tambah_master_transaksi(
-    no_trx, tgl_obj, jenis, ket, nominal, ref_trx, foto_file
+    no_trx, tgl_obj, jenis, ket, nominal, ref_trx, foto_file, id_kegiatan
 ):
     sh = get_spreadsheet()
     ws = sh.worksheet("Master_Transaksi")
@@ -329,13 +351,14 @@ def tambah_master_transaksi(
         float(nominal),
         ref_trx.strip() if ref_trx else "",
         link_foto,
+        id_kegiatan,
     ]
     ws.append_row(row)
     load_all_data.clear()
 
 
 def update_master_transaksi(
-    no_trx, tgl_obj, jenis, ket, nominal, ref_trx, foto_file, existing_link
+    no_trx, tgl_obj, jenis, ket, nominal, ref_trx, foto_file, existing_link, id_kegiatan
 ):
     sh = get_spreadsheet()
     ws = sh.worksheet("Master_Transaksi")
@@ -347,7 +370,7 @@ def update_master_transaksi(
         link_foto = upload_foto_to_drive(foto_file, f"{no_trx}_utama")
     row_num = cell.row
     ws.update(
-        f"A{row_num}:G{row_num}",
+        f"A{row_num}:H{row_num}",
         [
             [
                 no_trx,
@@ -357,6 +380,7 @@ def update_master_transaksi(
                 float(nominal),
                 ref_trx.strip() if ref_trx else "",
                 link_foto,
+                id_kegiatan,
             ]
         ],
     )
@@ -417,6 +441,54 @@ def hapus_detail_item(dtl_id: str):
 
 
 # ==========================================
+# FUNGSI OPERASI KEGIATAN
+# ==========================================
+def generate_next_kegiatan_id(df_kegiatan: pd.DataFrame) -> str:
+    max_num = 0
+    for val in df_kegiatan["ID_Kegiatan"]:
+        s = str(val)
+        if s.startswith("KGT-"):
+            try:
+                max_num = max(max_num, int(s.replace("KGT-", "")))
+            except ValueError:
+                pass
+    return f"KGT-{max_num + 1:04d}"
+
+
+def tambah_kegiatan(nama, tgl_obj, saldo_awal, keterangan, df_kegiatan):
+    sh = get_spreadsheet()
+    ws = sh.worksheet("Kegiatan")
+    new_id = generate_next_kegiatan_id(df_kegiatan)
+    ws.append_row(
+        [new_id, nama.strip(), tgl_obj.strftime("%Y-%m-%d"), float(saldo_awal), keterangan.strip()]
+    )
+    load_all_data.clear()
+    return new_id
+
+
+def update_kegiatan(id_kegiatan, nama, tgl_obj, saldo_awal, keterangan):
+    sh = get_spreadsheet()
+    ws = sh.worksheet("Kegiatan")
+    cell = ws.find(id_kegiatan, in_column=1)
+    if not cell:
+        raise ValueError(f"Kegiatan {id_kegiatan} tidak ditemukan.")
+    ws.update_cell(cell.row, 2, nama.strip())
+    ws.update_cell(cell.row, 3, tgl_obj.strftime("%Y-%m-%d"))
+    ws.update_cell(cell.row, 4, float(saldo_awal))
+    ws.update_cell(cell.row, 5, keterangan.strip())
+    load_all_data.clear()
+
+
+def hapus_kegiatan(id_kegiatan):
+    sh = get_spreadsheet()
+    ws = sh.worksheet("Kegiatan")
+    cell = ws.find(id_kegiatan, in_column=1)
+    if cell:
+        ws.delete_rows(cell.row)
+    load_all_data.clear()
+
+
+# ==========================================
 # FILTER & PERHITUNGAN KAS AWAL DINAMIS
 # ==========================================
 def filter_dan_hitung_saldo(df_master: pd.DataFrame, saldo_awal_dasar: float, filter_mode: str, filter_val):
@@ -466,6 +538,40 @@ def filter_dan_hitung_saldo(df_master: pd.DataFrame, saldo_awal_dasar: float, fi
     return df_filtered, kas_awal, total_masuk, total_keluar, saldo_akhir, periode_label
 
 
+def label_periode(filter_mode: str, filter_val) -> str:
+    if filter_mode == "Per Tahun":
+        return f"Tahun {int(filter_val)}"
+    if filter_mode == "Per Bulan":
+        tahun, bulan = filter_val
+        return date(tahun, bulan, 1).strftime("%B %Y")
+    if filter_mode == "Rentang Tanggal":
+        tgl_mulai, tgl_akhir = filter_val
+        return f"{tgl_mulai.strftime('%d/%m/%Y')} s/d {tgl_akhir.strftime('%d/%m/%Y')}"
+    return "Semua Waktu"
+
+
+def hitung_laporan_semua_kegiatan(df_master, df_kegiatan, filter_mode, filter_val):
+    laporan = []
+    for _, k in df_kegiatan.iterrows():
+        df_k = df_master[df_master["ID_Kegiatan"] == k["ID_Kegiatan"]]
+        df_f, kas_awal, masuk, keluar, saldo, _ = filter_dan_hitung_saldo(
+            df_k, float(k["Saldo_Awal"]), filter_mode, filter_val
+        )
+        laporan.append(
+            {
+                "id": k["ID_Kegiatan"],
+                "nama": k["Nama_Kegiatan"],
+                "keterangan": str(k.get("Keterangan", "") or "").strip(),
+                "kas_awal": kas_awal,
+                "total_masuk": masuk,
+                "total_keluar": keluar,
+                "saldo_akhir": saldo,
+                "df": df_f,
+            }
+        )
+    return laporan, label_periode(filter_mode, filter_val)
+
+
 # ==========================================
 # FONNTE WHATSAPP & GENERATOR PDF
 # ==========================================
@@ -496,15 +602,7 @@ def safe_pdf_text(text: str) -> str:
     return str(text).encode("latin-1", errors="replace").decode("latin-1")
 
 
-def build_pdf_bytes(
-    periode_label: str,
-    kas_awal: float,
-    total_masuk: float,
-    total_keluar: float,
-    saldo_akhir: float,
-    df_filtered: pd.DataFrame,
-    df_detail: pd.DataFrame,
-) -> bytes:
+def build_pdf_bytes(periode_label: str, laporan: list, df_detail: pd.DataFrame) -> bytes:
     pdf = FPDF()
     pdf.set_auto_page_break(auto=True, margin=12)
     pdf.add_page()
@@ -522,70 +620,76 @@ def build_pdf_bytes(
             parts.append(token)
         pdf.multi_cell(usable_w, h, " ".join(parts), fill=fill)
 
+    def write_trx(row):
+        no_trx = str(row["No_Transaksi"])
+        tgl_str = str(row["Tgl_Parsed"])
+        jenis = str(row["Jenis"])
+        ket = str(row["Keterangan_Utama"])
+        nom = format_rp(row["Nominal_Total"])
+        ref_trx = str(row.get("Ref_Transaksi", "") or "").strip()
+        link_utama = str(row.get("Link_Foto_Utama", "") or "").strip()
+
+        pdf.set_fill_color(248, 250, 252)
+        pdf.set_font("Helvetica", "B", 9.5)
+        header_line = f"[{no_trx}] {tgl_str} | {jenis} | {nom}"
+        if ref_trx:
+            header_line += f" | Ref: {ref_trx}"
+        write_line(header_line, h=5.5, fill=True)
+
+        pdf.set_font("Helvetica", "", 9)
+        write_line(f"   Keterangan: {ket}", h=5.0)
+        if link_utama:
+            write_line(f"   Foto Rekapan: {link_utama}", h=5.0)
+
+        sub_dtl = df_detail[df_detail["No_Transaksi"] == no_trx]
+        if not sub_dtl.empty:
+            pdf.set_font("Helvetica", "B", 8.5)
+            write_line("   Rincian Detail:", h=5.0)
+            pdf.set_font("Helvetica", "", 8.5)
+            for _, drow in sub_dtl.iterrows():
+                d_line = f"     - {drow['Nama_Item']}: {format_rp(drow['Nominal_Item'])}"
+                if str(drow.get("Link_Foto_Item", "")).strip():
+                    d_line += f" (Foto: {drow['Link_Foto_Item']})"
+                write_line(d_line, h=4.5)
+        pdf.ln(2)
+
     pdf.set_font("Helvetica", "B", 14)
-    write_line("LAPORAN KAS OSIS (REKAPAN & DETAIL)", h=7.5)
+    write_line("LAPORAN KEUANGAN OSIS SMP N 56 BANDUNG", h=7.5)
     pdf.set_font("Helvetica", "", 9.5)
     write_line(
         f"Periode Filter: {periode_label} | Dicetak: {datetime.now().strftime('%d/%m/%Y %H:%M')}",
         h=5.5,
     )
-    pdf.ln(2)
-
-    # Ringkasan Saldo
-    pdf.set_fill_color(241, 245, 249)
-    pdf.set_font("Helvetica", "B", 10)
-    write_line("RINGKASAN SALDO", h=6.5, fill=True)
-    pdf.set_font("Helvetica", "", 9.5)
-    half_w = usable_w / 2.0
-    pdf.set_x(pdf.l_margin)
-    pdf.cell(half_w, 6, safe_pdf_text(f"Kas Awal Periode : {format_rp(kas_awal)}"))
-    pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Masuk : {format_rp(total_masuk)}"), ln=True)
-    pdf.set_x(pdf.l_margin)
-    pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Keluar: {format_rp(total_keluar)}"))
-    pdf.cell(half_w, 6, safe_pdf_text(f"Saldo Akhir      : {format_rp(saldo_akhir)}"), ln=True)
     pdf.ln(3)
 
-    # Rekapan & Detail per Transaksi
-    pdf.set_font("Helvetica", "B", 11)
-    write_line("DAFTAR TRANSAKSI & RINCIAN DETAIL", h=6.5)
-    pdf.ln(1)
+    half_w = usable_w / 2.0
+    for lap in laporan:
+        pdf.set_fill_color(226, 232, 240)
+        pdf.set_font("Helvetica", "B", 11.5)
+        write_line(f"KEGIATAN: {lap['nama']}", h=7.0, fill=True)
 
-    if df_filtered.empty:
-        pdf.set_font("Helvetica", "I", 9.5)
-        write_line("Tidak ada transaksi pada periode ini.", h=6.0)
-    else:
-        for _, row in df_filtered.iterrows():
-            no_trx = str(row["No_Transaksi"])
-            tgl_str = str(row["Tgl_Parsed"])
-            jenis = str(row["Jenis"])
-            ket = str(row["Keterangan_Utama"])
-            nom = format_rp(row["Nominal_Total"])
-            ref_trx = str(row.get("Ref_Transaksi", "") or "").strip()
-            link_utama = str(row.get("Link_Foto_Utama", "") or "").strip()
+        pdf.set_font("Helvetica", "", 9.5)
+        pdf.set_x(pdf.l_margin)
+        pdf.cell(half_w, 6, safe_pdf_text(f"Kas Awal         : {format_rp(lap['kas_awal'])}"))
+        pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Masuk : {format_rp(lap['total_masuk'])}"), ln=True)
+        pdf.set_x(pdf.l_margin)
+        pdf.cell(half_w, 6, safe_pdf_text(f"Total Uang Keluar: {format_rp(lap['total_keluar'])}"))
+        pdf.cell(half_w, 6, safe_pdf_text(f"Saldo Akhir      : {format_rp(lap['saldo_akhir'])}"), ln=True)
+        pdf.ln(2)
 
-            pdf.set_fill_color(248, 250, 252)
-            pdf.set_font("Helvetica", "B", 9.5)
-            header_line = f"[{no_trx}] {tgl_str} | {jenis} | {nom}"
-            if ref_trx:
-                header_line += f" | Ref: {ref_trx}"
-            write_line(header_line, h=5.5, fill=True)
-
-            pdf.set_font("Helvetica", "", 9)
-            write_line(f"   Keterangan: {ket}", h=5.0)
-            if link_utama:
-                write_line(f"   Foto Rekapan: {link_utama}", h=5.0)
-
-            sub_dtl = df_detail[df_detail["No_Transaksi"] == no_trx]
-            if not sub_dtl.empty:
-                pdf.set_font("Helvetica", "B", 8.5)
-                write_line("   Rincian Detail:", h=5.0)
-                pdf.set_font("Helvetica", "", 8.5)
-                for _, drow in sub_dtl.iterrows():
-                    d_line = f"     - {drow['Nama_Item']}: {format_rp(drow['Nominal_Item'])}"
-                    if str(drow.get("Link_Foto_Item", "")).strip():
-                        d_line += f" (Foto: {drow['Link_Foto_Item']})"
-                    write_line(d_line, h=4.5)
-            pdf.ln(2)
+        df_f = lap["df"]
+        for jenis, judul in [("MASUK", "UANG MASUK"), ("KELUAR", "UANG KELUAR")]:
+            pdf.set_font("Helvetica", "B", 10.5)
+            write_line(judul, h=6.0)
+            sub = df_f[df_f["Jenis"] == jenis] if not df_f.empty else df_f
+            if sub.empty:
+                pdf.set_font("Helvetica", "I", 9)
+                write_line("   Tidak ada transaksi pada periode ini.", h=5.0)
+                pdf.ln(1)
+            else:
+                for _, row in sub.iterrows():
+                    write_trx(row)
+        pdf.ln(4)
 
     out = pdf.output()
     if isinstance(out, (bytes, bytearray)):
@@ -722,58 +826,78 @@ def render_detail_dan_foto(no_trx: str, df_master: pd.DataFrame, df_detail: pd.D
 
 
 # ==========================================
-# MENU 1: VIEW TRANSAKSI (TANPA PASSWORD)
+# KOMPONEN LAPORAN PER KEGIATAN
 # ==========================================
-def halaman_view(df_master, df_detail, saldo_awal_dasar):
-    st.title("📊 View Transaksi Kas OSIS SMP N 56 - Ghaisani")
-    st.caption("Akses transparansi kas terbuka tanpa password. Pilih transaksi untuk melihat detail & foto bukti.")
+def render_laporan_kegiatan(lap: dict, df_master: pd.DataFrame, df_detail: pd.DataFrame, key_prefix: str):
+    if lap["keterangan"]:
+        st.caption(lap["keterangan"])
+    render_kpi_cards(lap["kas_awal"], lap["total_masuk"], lap["total_keluar"], lap["saldo_akhir"])
 
-    filter_mode, filter_val = render_filter_controls(df_master, "view")
-    df_filtered, kas_awal, total_masuk, total_keluar, saldo_akhir, periode_label = filter_dan_hitung_saldo(
-        df_master, saldo_awal_dasar, filter_mode, filter_val
+    df_f = lap["df"]
+    if df_f.empty:
+        st.info("Belum ada transaksi pada periode yang dipilih untuk kegiatan ini.")
+        return
+
+    df_chart = df_f.groupby(["Tgl_Parsed", "Jenis"], as_index=False)["Nominal_Total"].sum()
+    fig = px.bar(
+        df_chart,
+        x="Tgl_Parsed",
+        y="Nominal_Total",
+        color="Jenis",
+        barmode="group",
+        title="Pergerakan Uang Masuk vs Keluar",
+        labels={"Tgl_Parsed": "Tanggal", "Nominal_Total": "Nominal (Rp)"},
+        color_discrete_map={"MASUK": "#16a34a", "KELUAR": "#dc2626"},
     )
+    fig.update_layout(height=280, margin=dict(l=10, r=10, t=40, b=10))
+    st.plotly_chart(fig, use_container_width=True, key=f"{key_prefix}_chart")
 
-    st.subheader(f"Periode: {periode_label}")
-    render_kpi_cards(kas_awal, total_masuk, total_keluar, saldo_akhir)
-
-    # Grafik tren sederhana
-    if not df_filtered.empty:
-        df_chart = df_filtered.groupby(["Tgl_Parsed", "Jenis"], as_index=False)["Nominal_Total"].sum()
-        fig = px.bar(
-            df_chart,
-            x="Tgl_Parsed",
-            y="Nominal_Total",
-            color="Jenis",
-            barmode="group",
-            title="Pergerakan Uang Masuk vs Keluar",
-            labels={"Tgl_Parsed": "Tanggal", "Nominal_Total": "Nominal (Rp)"},
-            color_discrete_map={"MASUK": "#16a34a", "KELUAR": "#dc2626"},
-        )
-        fig.update_layout(height=300, margin=dict(l=10, r=10, t=40, b=10))
-        st.plotly_chart(fig, use_container_width=True)
-
-    # Tabel Rekapan
-    st.markdown("### Daftar Rekapan Transaksi")
-    if df_filtered.empty:
-        st.info("Belum ada transaksi pada periode yang dipilih.")
-    else:
-        tampil_df = df_filtered[
-            ["No_Transaksi", "Tgl_Parsed", "Jenis", "Keterangan_Utama", "Nominal_Total", "Ref_Transaksi"]
-        ].copy()
-        tampil_df.columns = ["No Transaksi", "Tanggal", "Jenis", "Keterangan", "Nominal", "Ref"]
+    for jenis, judul, total in [
+        ("MASUK", "🟢 Laporan Uang Masuk", lap["total_masuk"]),
+        ("KELUAR", "🔴 Laporan Uang Keluar", lap["total_keluar"]),
+    ]:
+        st.markdown(f"#### {judul}")
+        sub = df_f[df_f["Jenis"] == jenis]
+        if sub.empty:
+            st.caption("Belum ada transaksi.")
+            continue
+        tampil_df = sub[["No_Transaksi", "Tgl_Parsed", "Keterangan_Utama", "Nominal_Total", "Ref_Transaksi"]].copy()
+        tampil_df.columns = ["No Transaksi", "Tanggal", "Keterangan", "Nominal", "Ref"]
         tampil_df["Nominal"] = tampil_df["Nominal"].apply(format_rp)
         st.dataframe(tampil_df, use_container_width=True, hide_index=True)
+        st.caption(f"Total: **{format_rp(total)}**")
 
-        # Pilih transaksi untuk lihat detail & foto
-        pilihan_trx = st.selectbox(
-            "Klik / pilih Nomor Transaksi untuk melihat detail & foto:",
-            options=df_filtered["No_Transaksi"].tolist(),
-            format_func=lambda x: f"{x} — {df_filtered[df_filtered['No_Transaksi']==x].iloc[0]['Keterangan_Utama']} ({format_rp(df_filtered[df_filtered['No_Transaksi']==x].iloc[0]['Nominal_Total'])})",
-            key="view_select_trx",
-        )
-        if pilihan_trx:
-            st.divider()
-            render_detail_dan_foto(pilihan_trx, df_master, df_detail)
+    label_map = {
+        r["No_Transaksi"]: f"{r['No_Transaksi']} | {r['Jenis']} | {r['Keterangan_Utama']} ({format_rp(r['Nominal_Total'])})"
+        for _, r in df_f.iterrows()
+    }
+    pilihan_trx = st.selectbox(
+        "Pilih Nomor Transaksi untuk melihat detail & foto:",
+        options=list(label_map.keys()),
+        format_func=lambda x: label_map[x],
+        key=f"{key_prefix}_select_trx",
+    )
+    if pilihan_trx:
+        st.divider()
+        render_detail_dan_foto(pilihan_trx, df_master, df_detail)
+
+
+# ==========================================
+# MENU 1: VIEW LAPORAN (TANPA PASSWORD)
+# ==========================================
+def halaman_view(df_master, df_detail, df_kegiatan):
+    st.title("📊 Laporan Keuangan OSIS SMP N 56 Bandung")
+    st.caption("Akses transparansi kas terbuka tanpa password. Buka tiap kegiatan untuk melihat uang masuk, uang keluar, detail & foto bukti.")
+
+    filter_mode, filter_val = render_filter_controls(df_master, "view")
+    laporan, periode_label = hitung_laporan_semua_kegiatan(df_master, df_kegiatan, filter_mode, filter_val)
+
+    st.subheader(f"Periode: {periode_label}")
+    st.markdown("### 📁 Daftar Kegiatan")
+    for i, lap in enumerate(laporan):
+        judul = f"📁 {lap['nama']}  —  Saldo Akhir {format_rp(lap['saldo_akhir'])}"
+        with st.expander(judul, expanded=(i == 0)):
+            render_laporan_kegiatan(lap, df_master, df_detail, key_prefix=f"view_{lap['id']}")
 
     # Export to PDF dengan Password Unik 1 Jam via Fonnte ke WA Bendahara/Admin
     st.divider()
@@ -806,9 +930,7 @@ def halaman_view(df_master, df_detail, saldo_awal_dasar):
             st.caption(f"Status: Menunggu verifikasi password (berlaku ±{sisa_menit} menit lagi).")
             input_code = st.text_input("Masukkan Password Unik dari Bendahara", type="password", key="view_otp_input")
             if input_code.strip() == otp_state["code"]:
-                pdf_bytes = build_pdf_bytes(
-                    periode_label, kas_awal, total_masuk, total_keluar, saldo_akhir, df_filtered, df_detail
-                )
+                pdf_bytes = build_pdf_bytes(periode_label, laporan, df_detail)
                 st.success("Password valid! Silakan unduh file PDF di bawah ini.")
                 st.download_button(
                     label="⬇️ Download Laporan PDF (Rekapan & Detail)",
@@ -824,11 +946,11 @@ def halaman_view(df_master, df_detail, saldo_awal_dasar):
 # ==========================================
 # MENU 2: INPUT TRANSAKSI (WAJIB PASSWORD)
 # ==========================================
-def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
+def halaman_input(df_master, df_detail, df_kegiatan, password_bendahara):
     st.title("✍️ Input & Kelola Transaksi Kas OSIS")
 
     if not st.session_state.get("is_bendahara_auth", False):
-        st.info("Menu Input Transaksi (tambah, edit, hapus, detail, dan export langsung) dilindungi password bendahara.")
+        st.info("Menu Input Transaksi (kegiatan, tambah, edit, hapus, detail, dan export langsung) dilindungi password bendahara.")
         with st.form("form_login_bendahara"):
             pwd_in = st.text_input("Masukkan Password Bendahara", type="password")
             submitted = st.form_submit_button("Masuk Menu Input")
@@ -848,27 +970,118 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
             st.session_state["is_bendahara_auth"] = False
             st.rerun()
 
+    keg_ids = df_kegiatan["ID_Kegiatan"].tolist()
+    keg_nama = dict(zip(df_kegiatan["ID_Kegiatan"], df_kegiatan["Nama_Kegiatan"]))
+
+    def fmt_keg(x):
+        return keg_nama.get(x, x)
+
+    kegiatan_aktif = st.selectbox(
+        "📁 Kegiatan yang sedang dikelola",
+        options=keg_ids,
+        format_func=fmt_keg,
+        key="input_kegiatan_aktif",
+    )
+    row_keg = df_kegiatan[df_kegiatan["ID_Kegiatan"] == kegiatan_aktif].iloc[0]
+    df_k = df_master[df_master["ID_Kegiatan"] == kegiatan_aktif]
+
     filter_mode, filter_val = render_filter_controls(df_master, "input")
     df_filtered, kas_awal, total_masuk, total_keluar, saldo_akhir, periode_label = filter_dan_hitung_saldo(
-        df_master, saldo_awal_dasar, filter_mode, filter_val
+        df_k, float(row_keg["Saldo_Awal"]), filter_mode, filter_val
     )
     render_kpi_cards(kas_awal, total_masuk, total_keluar, saldo_akhir)
 
-    # Tombol Export to PDF langsung tanpa OTP di menu Input
-    pdf_direct = build_pdf_bytes(
-        periode_label, kas_awal, total_masuk, total_keluar, saldo_akhir, df_filtered, df_detail
-    )
+    # Tombol Export to PDF langsung tanpa OTP di menu Input (semua kegiatan)
+    laporan, periode_pdf = hitung_laporan_semua_kegiatan(df_master, df_kegiatan, filter_mode, filter_val)
+    pdf_direct = build_pdf_bytes(periode_pdf, laporan, df_detail)
     st.download_button(
-        label=f"📄 Export to PDF Langsung ({periode_label})",
+        label=f"📄 Export to PDF Langsung - Semua Kegiatan ({periode_pdf})",
         data=pdf_direct,
-        file_name=f"Kas_OSIS_{periode_label.replace(' ', '_')}.pdf",
+        file_name=f"Laporan_Keuangan_OSIS_{periode_pdf.replace(' ', '_').replace('/', '-')}.pdf",
         mime="application/pdf",
         key="btn_dl_pdf_input",
     )
 
-    tab_tambah, tab_detail, tab_kelola = st.tabs(
-        ["➕ Tambah Rekapan Transaksi", "🧾 Detail & Foto Item", "✏️ Edit / Hapus Rekapan"]
+    tab_keg, tab_tambah, tab_detail, tab_kelola = st.tabs(
+        [
+            "🗂️ Kegiatan",
+            "➕ Tambah Rekapan Transaksi",
+            "🧾 Detail & Foto Item",
+            "✏️ Edit / Hapus Rekapan",
+        ]
     )
+
+    # --- TAB 0: KEGIATAN (BUAT / EDIT / HAPUS) ---
+    with tab_keg:
+        st.subheader("Buat Kegiatan Baru")
+        with st.form("form_tambah_kegiatan", clear_on_submit=True):
+            kc1, kc2, kc3 = st.columns([2, 1, 1])
+            with kc1:
+                nama_keg = st.text_input("Nama Kegiatan", placeholder="Contoh: Pentas Seni / Class Meeting")
+            with kc2:
+                tgl_keg = st.date_input("Tanggal Kegiatan", value=date.today())
+            with kc3:
+                saldo_keg = st.number_input("Saldo Awal (Rp)", min_value=0.0, step=1000.0, format="%.0f")
+            ket_keg = st.text_input("Keterangan (Opsional)")
+            if st.form_submit_button("Simpan Kegiatan Baru", type="primary"):
+                nama_ada = [n.strip().lower() for n in df_kegiatan["Nama_Kegiatan"].tolist()]
+                if not nama_keg.strip():
+                    st.error("Nama kegiatan wajib diisi.")
+                elif nama_keg.strip().lower() in nama_ada:
+                    st.error("Nama kegiatan sudah ada. Gunakan nama lain.")
+                else:
+                    with st.spinner("Menyimpan kegiatan..."):
+                        tambah_kegiatan(nama_keg, tgl_keg, saldo_keg, ket_keg, df_kegiatan)
+                    st.success(f"Kegiatan '{nama_keg.strip()}' berhasil dibuat. Pilih di menu 'Kegiatan yang dikelola' di atas.")
+                    st.rerun()
+
+        st.divider()
+        st.subheader("Edit / Hapus Kegiatan")
+        edit_keg_id = st.selectbox("Pilih Kegiatan", keg_ids, format_func=fmt_keg, key="edit_keg_select")
+        cur_k = df_kegiatan[df_kegiatan["ID_Kegiatan"] == edit_keg_id].iloc[0]
+        with st.form("form_edit_kegiatan"):
+            ek1, ek2, ek3 = st.columns([2, 1, 1])
+            with ek1:
+                e_nama_keg = st.text_input("Nama Kegiatan", value=str(cur_k["Nama_Kegiatan"]))
+            with ek2:
+                e_tgl_keg = st.date_input(
+                    "Tanggal Kegiatan",
+                    value=cur_k["Tgl_Parsed"] if pd.notna(cur_k["Tgl_Parsed"]) else date.today(),
+                )
+            with ek3:
+                e_saldo_keg = st.number_input(
+                    "Saldo Awal (Rp)", value=float(cur_k["Saldo_Awal"]), min_value=0.0, step=1000.0, format="%.0f"
+                )
+            e_ket_keg = st.text_input("Keterangan", value=str(cur_k["Keterangan"]))
+            yakin_hapus = st.checkbox("Ya, saya yakin ingin menghapus kegiatan ini")
+            eb1, eb2 = st.columns(2)
+            with eb1:
+                simpan_keg = st.form_submit_button("Simpan Perubahan Kegiatan", type="primary")
+            with eb2:
+                hapus_keg = st.form_submit_button("Hapus Kegiatan Ini")
+
+            if simpan_keg:
+                if not e_nama_keg.strip():
+                    st.error("Nama kegiatan wajib diisi.")
+                else:
+                    with st.spinner("Menyimpan perubahan..."):
+                        update_kegiatan(edit_keg_id, e_nama_keg, e_tgl_keg, e_saldo_keg, e_ket_keg)
+                    st.success("Kegiatan diperbarui.")
+                    st.rerun()
+
+            if hapus_keg:
+                jumlah_trx = int((df_master["ID_Kegiatan"] == edit_keg_id).sum())
+                if edit_keg_id == DEFAULT_KEGIATAN_ID:
+                    st.error("Kegiatan utama (Kas OSIS 2026) tidak bisa dihapus.")
+                elif jumlah_trx > 0:
+                    st.error(f"Masih ada {jumlah_trx} transaksi di kegiatan ini. Hapus atau pindahkan transaksinya dulu.")
+                elif not yakin_hapus:
+                    st.warning("Centang konfirmasi hapus terlebih dahulu.")
+                else:
+                    with st.spinner("Menghapus kegiatan..."):
+                        hapus_kegiatan(edit_keg_id)
+                    st.success("Kegiatan dihapus.")
+                    st.rerun()
 
     # --- TAB 1: TAMBAH REKAPAN ---
     with tab_tambah:
@@ -884,6 +1097,12 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
             with c3:
                 jenis_input = st.selectbox("Jenis Transaksi", ["MASUK", "KELUAR"])
 
+            kegiatan_input = st.selectbox(
+                "Kegiatan",
+                options=keg_ids,
+                index=keg_ids.index(kegiatan_aktif),
+                format_func=fmt_keg,
+            )
             ket_input = st.text_input("Keterangan Rekapan", placeholder="Contoh: Kas mingguan kelas / Beli perlengkapan")
             nom_input = st.number_input("Nominal Rekapan (Rp)", min_value=0.0, step=1000.0, format="%.0f")
 
@@ -909,7 +1128,7 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
                 else:
                     with st.spinner("Menyimpan ke Google Sheets & mengunggah foto ke Drive..."):
                         tambah_master_transaksi(
-                            next_no, tgl_input, jenis_input, ket_input, nom_input, ref_input, foto_utama
+                            next_no, tgl_input, jenis_input, ket_input, nom_input, ref_input, foto_utama, kegiatan_input
                         )
                     st.success(f"Rekapan `{next_no}` berhasil disimpan!")
                     st.rerun()
@@ -917,10 +1136,10 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
     # --- TAB 2: DETAIL & FOTO ITEM ---
     with tab_detail:
         st.subheader("Kelola Rincian Detail & Foto per Item")
-        if df_master.empty:
-            st.info("Belum ada rekapan transaksi. Tambahkan rekapan terlebih dahulu.")
+        if df_k.empty:
+            st.info("Belum ada rekapan transaksi di kegiatan ini. Tambahkan rekapan terlebih dahulu.")
         else:
-            list_no = df_master.sort_values(by=["Tgl_Parsed", "No_Transaksi"], ascending=[False, False])["No_Transaksi"].tolist()
+            list_no = df_k.sort_values(by=["Tgl_Parsed", "No_Transaksi"], ascending=[False, False])["No_Transaksi"].tolist()
             selected_no = st.selectbox(
                 "Pilih Nomor Transaksi untuk Ditambahkan / Dikelola Detailnya",
                 options=list_no,
@@ -989,10 +1208,10 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
     # --- TAB 3: EDIT / HAPUS REKAPAN ---
     with tab_kelola:
         st.subheader("Edit atau Hapus Rekapan Transaksi")
-        if df_master.empty:
-            st.info("Belum ada data rekapan.")
+        if df_k.empty:
+            st.info("Belum ada data rekapan di kegiatan ini.")
         else:
-            all_nos = df_master.sort_values(by=["Tgl_Parsed", "No_Transaksi"], ascending=[False, False])["No_Transaksi"].tolist()
+            all_nos = df_k.sort_values(by=["Tgl_Parsed", "No_Transaksi"], ascending=[False, False])["No_Transaksi"].tolist()
             edit_no = st.selectbox("Pilih Nomor Transaksi", all_nos, key="kelola_select_no")
             cur_m = df_master[df_master["No_Transaksi"] == edit_no].iloc[0]
 
@@ -1010,6 +1229,13 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
                         index=0 if cur_m["Jenis"] == "MASUK" else 1,
                     )
 
+                cur_keg = str(cur_m["ID_Kegiatan"])
+                e_keg = st.selectbox(
+                    "Kegiatan",
+                    options=keg_ids,
+                    index=keg_ids.index(cur_keg) if cur_keg in keg_ids else 0,
+                    format_func=fmt_keg,
+                )
                 e_ket = st.text_input("Keterangan", value=str(cur_m["Keterangan_Utama"]))
                 e_nom = st.number_input("Nominal Rekapan (Rp)", value=float(cur_m["Nominal_Total"]), min_value=0.0, step=1000.0, format="%.0f")
 
@@ -1029,7 +1255,7 @@ def halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara):
                 if save_edit:
                     with st.spinner("Menyimpan perubahan rekapan..."):
                         update_master_transaksi(
-                            edit_no, e_tgl, e_jenis, e_ket, e_nom, e_ref, e_foto, str(cur_m["Link_Foto_Utama"])
+                            edit_no, e_tgl, e_jenis, e_ket, e_nom, e_ref, e_foto, str(cur_m["Link_Foto_Utama"]), e_keg
                         )
                     st.success(f"Rekapan `{edit_no}` berhasil diperbarui.")
                     st.rerun()
@@ -1057,15 +1283,15 @@ def main():
         st.rerun()
 
     try:
-        df_master, df_detail, saldo_awal_dasar, password_bendahara = load_all_data()
+        df_master, df_detail, df_kegiatan, password_bendahara = load_all_data()
     except Exception as e:
         st.error(f"Gagal memuat data dari Google Sheets/Drive. Periksa konfigurasi Secrets & izin akses: {e}")
         return
 
     if menu == "View Transaksi":
-        halaman_view(df_master, df_detail, saldo_awal_dasar)
+        halaman_view(df_master, df_detail, df_kegiatan)
     else:
-        halaman_input(df_master, df_detail, saldo_awal_dasar, password_bendahara)
+        halaman_input(df_master, df_detail, df_kegiatan, password_bendahara)
 
 
 if __name__ == "__main__":
