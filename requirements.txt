@@ -1,0 +1,8 @@
+streamlit>=1.38.0
+pandas>=2.0.0
+gspread>=6.1.0
+google-auth>=2.35.0
+google-api-python-client>=2.140.0
+requests>=2.31.0
+fpdf2>=2.8.0
+plotly>=5.22.0
